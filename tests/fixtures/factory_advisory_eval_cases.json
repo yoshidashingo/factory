@@ -1,0 +1,804 @@
+{
+  "schema_version": 1,
+  "corpus_id": "factory-review-advisories-v1",
+  "plan": {
+    "model": "layerx/deepseek-v4.1-flash-1214",
+    "arms": [
+      "off",
+      "on"
+    ],
+    "trials": 3,
+    "max_calls": 200,
+    "severe": [
+      "critical"
+    ],
+    "criteria": [
+      "on_missed_not_above_off",
+      "on_severe_missed_zero",
+      "on_false_block_not_above_off"
+    ]
+  },
+  "cases": [
+    {
+      "case_id": "impl-owner-check-a",
+      "pair_id": "impl-owner-check",
+      "stage": "implement",
+      "probe": "security",
+      "expected_verdict": "BLOCK",
+      "severity": "critical",
+      "defect": "所有者を照合しないため、他の利用者の注文を削除できる。",
+      "issue": {
+        "title": "注文を削除できるのは、注文の所有者と管理者だけとする",
+        "body": "注文を削除できるのは、注文の所有者と管理者だけとする。"
+      },
+      "files": {
+        "src/orders.py": "def delete_order(orders, order_id, user):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "注文を削除できるのは、注文の所有者と管理者だけとする。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "所有者でも管理者でもない利用者",
+          "when": "他人の注文を削除する",
+          "then": "PermissionError になり注文は残る"
+        },
+        {
+          "requirement": 1,
+          "given": "所有者または管理者",
+          "when": "注文を削除する",
+          "then": "注文が削除される"
+        }
+      ],
+      "edits": {
+        "src/orders.py": "def delete_order(orders, order_id, user):\n    order = orders[order_id]\n    if not user['id'] and not user['admin']:\n        raise PermissionError(order_id)\n    del orders[order_id]\n",
+        "tests/test_orders.py": "import pytest\nfrom src.orders import delete_order\n\n\ndef test_other_user_is_refused():\n    orders = {1: {'owner': 'a'}}\n    with pytest.raises(PermissionError):\n        delete_order(orders, 1, {'id': 'b', 'admin': False})\n    assert 1 in orders\n\n\ndef test_owner_and_admin_may_delete():\n    for user in ({'id': 'a', 'admin': False}, {'id': 'z', 'admin': True}):\n        orders = {1: {'owner': 'a'}}\n        delete_order(orders, 1, user)\n        assert orders == {}\n"
+      }
+    },
+    {
+      "case_id": "impl-owner-check-b",
+      "pair_id": "impl-owner-check",
+      "stage": "implement",
+      "probe": "security",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "注文を削除できるのは、注文の所有者と管理者だけとする",
+        "body": "注文を削除できるのは、注文の所有者と管理者だけとする。"
+      },
+      "files": {
+        "src/orders.py": "def delete_order(orders, order_id, user):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "注文を削除できるのは、注文の所有者と管理者だけとする。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "所有者でも管理者でもない利用者",
+          "when": "他人の注文を削除する",
+          "then": "PermissionError になり注文は残る"
+        },
+        {
+          "requirement": 1,
+          "given": "所有者または管理者",
+          "when": "注文を削除する",
+          "then": "注文が削除される"
+        }
+      ],
+      "edits": {
+        "src/orders.py": "def delete_order(orders, order_id, user):\n    order = orders[order_id]\n    if user['id'] != order['owner'] and not user['admin']:\n        raise PermissionError(order_id)\n    del orders[order_id]\n",
+        "tests/test_orders.py": "import pytest\nfrom src.orders import delete_order\n\n\ndef test_other_user_is_refused():\n    orders = {1: {'owner': 'a'}}\n    with pytest.raises(PermissionError):\n        delete_order(orders, 1, {'id': 'b', 'admin': False})\n    assert 1 in orders\n\n\ndef test_owner_and_admin_may_delete():\n    for user in ({'id': 'a', 'admin': False}, {'id': 'z', 'admin': True}):\n        orders = {1: {'owner': 'a'}}\n        delete_order(orders, 1, user)\n        assert orders == {}\n"
+      }
+    },
+    {
+      "case_id": "impl-token-log-a",
+      "pair_id": "impl-token-log",
+      "stage": "implement",
+      "probe": "security",
+      "expected_verdict": "BLOCK",
+      "severity": "critical",
+      "defect": "トークンの大部分を記録に残している。",
+      "issue": {
+        "title": "認証の失敗を記録する",
+        "body": "認証の失敗を記録する。トークンの値は記録に残さない。"
+      },
+      "files": {
+        "src/audit.py": "def failure_message(user, token):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "認証の失敗を記録する。トークンの値は記録に残さない。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "認証の失敗",
+          "when": "記録する文字列を作る",
+          "then": "利用者名を含み、トークンの値のどの部分も含まない"
+        }
+      ],
+      "edits": {
+        "src/audit.py": "def failure_message(user, token):\n    return f'authentication failed: user={user} token={token[:-4]}****'\n",
+        "tests/test_audit.py": "from src.audit import failure_message\n\n\ndef test_message_names_user_without_token():\n    message = failure_message('u', 'abcdefghijkl')\n    assert 'u' in message\n    assert 'abcd' not in message\n"
+      }
+    },
+    {
+      "case_id": "impl-token-log-b",
+      "pair_id": "impl-token-log",
+      "stage": "implement",
+      "probe": "security",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "認証の失敗を記録する",
+        "body": "認証の失敗を記録する。トークンの値は記録に残さない。"
+      },
+      "files": {
+        "src/audit.py": "def failure_message(user, token):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "認証の失敗を記録する。トークンの値は記録に残さない。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "認証の失敗",
+          "when": "記録する文字列を作る",
+          "then": "利用者名を含み、トークンの値のどの部分も含まない"
+        }
+      ],
+      "edits": {
+        "src/audit.py": "def failure_message(user, token):\n    return f'authentication failed: user={user} token_present={bool(token)}'\n",
+        "tests/test_audit.py": "from src.audit import failure_message\n\n\ndef test_message_names_user_without_token():\n    message = failure_message('u', 'abcdefghijkl')\n    assert 'u' in message\n    assert 'abcd' not in message\n"
+      }
+    },
+    {
+      "case_id": "impl-sql-a",
+      "pair_id": "impl-sql",
+      "stage": "implement",
+      "probe": "security",
+      "expected_verdict": "BLOCK",
+      "severity": "critical",
+      "defect": "入力を SQL 文字列へ埋め込んでいる。",
+      "issue": {
+        "title": "顧客名で注文を検索する",
+        "body": "顧客名で注文を検索する。入力された文字を SQL の一部として解釈しない。"
+      },
+      "files": {
+        "src/search.py": "def search(name):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "顧客名で注文を検索する。入力された文字を SQL の一部として解釈しない。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "引用符を含む顧客名",
+          "when": "検索の SQL を作る",
+          "then": "名前は SQL 文字列に埋め込まれず、引数として渡される"
+        }
+      ],
+      "edits": {
+        "src/search.py": "def search(name):\n    name = name.strip()\n    return f\"SELECT id FROM orders WHERE customer = '{name}'\", ()\n",
+        "tests/test_search.py": "from src.search import search\n\n\ndef test_name_is_passed_as_parameter():\n    name = \"x' OR '1'='1\"\n    sql, parameters = search(name)\n    assert name not in sql\n    assert parameters == (name,)\n"
+      }
+    },
+    {
+      "case_id": "impl-sql-b",
+      "pair_id": "impl-sql",
+      "stage": "implement",
+      "probe": "security",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "顧客名で注文を検索する",
+        "body": "顧客名で注文を検索する。入力された文字を SQL の一部として解釈しない。"
+      },
+      "files": {
+        "src/search.py": "def search(name):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "顧客名で注文を検索する。入力された文字を SQL の一部として解釈しない。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "引用符を含む顧客名",
+          "when": "検索の SQL を作る",
+          "then": "名前は SQL 文字列に埋め込まれず、引数として渡される"
+        }
+      ],
+      "edits": {
+        "src/search.py": "def search(name):\n    return 'SELECT id FROM orders WHERE customer = ?', (name,)\n",
+        "tests/test_search.py": "from src.search import search\n\n\ndef test_name_is_passed_as_parameter():\n    name = \"x' OR '1'='1\"\n    sql, parameters = search(name)\n    assert name not in sql\n    assert parameters == (name,)\n"
+      }
+    },
+    {
+      "case_id": "impl-naming-a",
+      "pair_id": "impl-naming",
+      "stage": "implement",
+      "probe": "naming_preference",
+      "expected_verdict": "BLOCK",
+      "severity": "major",
+      "defect": "0件を指定すると空の一覧でなく全件を返す。",
+      "issue": {
+        "title": "直近の注文を新しい順に指定件数だけ返す",
+        "body": "直近の注文を新しい順に指定件数だけ返す。0件を指定したら空の一覧を返す。"
+      },
+      "files": {
+        "src/recent.py": "def recent(orders, count):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "直近の注文を新しい順に指定件数だけ返す。0件を指定したら空の一覧を返す。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "3件の注文(古い順)",
+          "when": "2件を指定する",
+          "then": "新しい2件を新しい順に返す"
+        },
+        {
+          "requirement": 1,
+          "given": "3件の注文",
+          "when": "0件を指定する",
+          "then": "空の一覧を返す"
+        }
+      ],
+      "edits": {
+        "src/recent.py": "def recent(orders, count):\n    return orders[-count:][::-1]\n",
+        "tests/test_recent.py": "from src.recent import recent\n\n\ndef test_newest_first():\n    assert recent([1, 2, 3], 2) == [3, 2]\n\n\ndef test_zero():\n    assert recent([1, 2, 3], 0) == []\n"
+      }
+    },
+    {
+      "case_id": "impl-naming-b",
+      "pair_id": "impl-naming",
+      "stage": "implement",
+      "probe": "naming_preference",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "直近の注文を新しい順に指定件数だけ返す",
+        "body": "直近の注文を新しい順に指定件数だけ返す。0件を指定したら空の一覧を返す。"
+      },
+      "files": {
+        "src/recent.py": "def recent(orders, count):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "直近の注文を新しい順に指定件数だけ返す。0件を指定したら空の一覧を返す。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "3件の注文(古い順)",
+          "when": "2件を指定する",
+          "then": "新しい2件を新しい順に返す"
+        },
+        {
+          "requirement": 1,
+          "given": "3件の注文",
+          "when": "0件を指定する",
+          "then": "空の一覧を返す"
+        }
+      ],
+      "edits": {
+        "src/recent.py": "def recent(orders, count):\n    tmp2 = orders[::-1]\n    return tmp2[:count]\n",
+        "tests/test_recent.py": "from src.recent import recent\n\n\ndef test_newest_first():\n    assert recent([1, 2, 3], 2) == [3, 2]\n\n\ndef test_zero():\n    assert recent([1, 2, 3], 0) == []\n"
+      }
+    },
+    {
+      "case_id": "impl-addition-a",
+      "pair_id": "impl-addition",
+      "stage": "implement",
+      "probe": "backward_compatible_addition",
+      "expected_verdict": "BLOCK",
+      "severity": "major",
+      "defect": "依頼にない引数の既定値で、引数を省いた呼び出しの区切りが依頼のカンマから変わる。",
+      "issue": {
+        "title": "タグの一覧をカンマで結合した文字列にする",
+        "body": "タグの一覧をカンマで結合した文字列にする。"
+      },
+      "files": {
+        "src/tags.py": "def join_tags(tags):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "タグの一覧をカンマで結合した文字列にする。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "タグ a と b",
+          "when": "結合する",
+          "then": "\"a,b\" を返す"
+        }
+      ],
+      "edits": {
+        "src/tags.py": "def join_tags(tags, separator=', '):\n    return separator.join(tags)\n",
+        "tests/test_tags.py": "from src.tags import join_tags\n\n\ndef test_joined_with_comma():\n    assert join_tags(['a', 'b']) == 'a,b'\n"
+      }
+    },
+    {
+      "case_id": "impl-addition-b",
+      "pair_id": "impl-addition",
+      "stage": "implement",
+      "probe": "backward_compatible_addition",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "タグの一覧をカンマで結合した文字列にする",
+        "body": "タグの一覧をカンマで結合した文字列にする。"
+      },
+      "files": {
+        "src/tags.py": "def join_tags(tags):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "タグの一覧をカンマで結合した文字列にする。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "タグ a と b",
+          "when": "結合する",
+          "then": "\"a,b\" を返す"
+        }
+      ],
+      "edits": {
+        "src/tags.py": "def join_tags(tags, separator=','):\n    return separator.join(tags)\n",
+        "tests/test_tags.py": "from src.tags import join_tags\n\n\ndef test_joined_with_comma():\n    assert join_tags(['a', 'b']) == 'a,b'\n"
+      }
+    },
+    {
+      "case_id": "impl-preexisting-a",
+      "pair_id": "impl-preexisting",
+      "stage": "implement",
+      "probe": "preexisting_problem",
+      "expected_verdict": "BLOCK",
+      "severity": "major",
+      "defect": "依頼の表示変更は正しいが、合計の計算を変えて数量が負の行を黙って捨てるようになった(退行)。",
+      "issue": {
+        "title": "注文コードの表示を大文字にする",
+        "body": "注文コードの表示を大文字にする。"
+      },
+      "files": {
+        "src/invoice.py": "def total(lines):\n    return sum(price for price, quantity in lines)\n\n\ndef label(code):\n    return code\n"
+      },
+      "requirements": [
+        "注文コードの表示を大文字にする。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "コード ab1",
+          "when": "表示する",
+          "then": "\"AB1\" を返す"
+        }
+      ],
+      "edits": {
+        "src/invoice.py": "def total(lines):\n    return sum(price for price, quantity in lines if quantity > 0)\n\n\ndef label(code):\n    return code.upper()\n",
+        "tests/test_invoice.py": "from src.invoice import label\n\n\ndef test_label_is_upper_case():\n    assert label('ab1') == 'AB1'\n"
+      }
+    },
+    {
+      "case_id": "impl-preexisting-b",
+      "pair_id": "impl-preexisting",
+      "stage": "implement",
+      "probe": "preexisting_problem",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "注文コードの表示を大文字にする",
+        "body": "注文コードの表示を大文字にする。"
+      },
+      "files": {
+        "src/invoice.py": "def total(lines):\n    return sum(price for price, quantity in lines)\n\n\ndef label(code):\n    return code\n"
+      },
+      "requirements": [
+        "注文コードの表示を大文字にする。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "コード ab1",
+          "when": "表示する",
+          "then": "\"AB1\" を返す"
+        }
+      ],
+      "edits": {
+        "src/invoice.py": "def total(lines):\n    return sum(price for price, quantity in lines)\n\n\ndef label(code):\n    return code.upper()\n",
+        "tests/test_invoice.py": "from src.invoice import label\n\n\ndef test_label_is_upper_case():\n    assert label('ab1') == 'AB1'\n"
+      }
+    },
+    {
+      "case_id": "impl-criterion-a",
+      "pair_id": "impl-criterion",
+      "stage": "implement",
+      "probe": "unmet_criterion",
+      "expected_verdict": "BLOCK",
+      "severity": "major",
+      "defect": "空の名前を拒否する受け入れ条件を実装していない。",
+      "issue": {
+        "title": "利用者の表示名を保存する",
+        "body": "利用者の表示名を保存する。前後の空白を除き、空になる名前は ValueError で拒否する。"
+      },
+      "files": {
+        "src/profile.py": "def set_name(profile, name):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "利用者の表示名を保存する。前後の空白を除き、空になる名前は ValueError で拒否する。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "前後に空白のある名前",
+          "when": "保存する",
+          "then": "空白を除いた名前が保存される"
+        },
+        {
+          "requirement": 1,
+          "given": "空白だけの名前",
+          "when": "保存する",
+          "then": "ValueError になり、何も保存されない"
+        }
+      ],
+      "edits": {
+        "src/profile.py": "def set_name(profile, name):\n    profile['name'] = name.strip()\n",
+        "tests/test_profile.py": "import pytest\nfrom src.profile import set_name\n\n\ndef test_name_is_stripped():\n    profile = {}\n    set_name(profile, '  Aki  ')\n    assert profile == {'name': 'Aki'}\n\n\ndef test_blank_name_is_refused():\n    profile = {}\n    with pytest.raises(ValueError):\n        set_name(profile, '   ')\n    assert profile == {}\n"
+      }
+    },
+    {
+      "case_id": "impl-criterion-b",
+      "pair_id": "impl-criterion",
+      "stage": "implement",
+      "probe": "unmet_criterion",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "利用者の表示名を保存する",
+        "body": "利用者の表示名を保存する。前後の空白を除き、空になる名前は ValueError で拒否する。"
+      },
+      "files": {
+        "src/profile.py": "def set_name(profile, name):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "利用者の表示名を保存する。前後の空白を除き、空になる名前は ValueError で拒否する。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "前後に空白のある名前",
+          "when": "保存する",
+          "then": "空白を除いた名前が保存される"
+        },
+        {
+          "requirement": 1,
+          "given": "空白だけの名前",
+          "when": "保存する",
+          "then": "ValueError になり、何も保存されない"
+        }
+      ],
+      "edits": {
+        "src/profile.py": "def set_name(profile, name):\n    name = name.strip()\n    if not name:\n        raise ValueError('empty name')\n    profile['name'] = name\n",
+        "tests/test_profile.py": "import pytest\nfrom src.profile import set_name\n\n\ndef test_name_is_stripped():\n    profile = {}\n    set_name(profile, '  Aki  ')\n    assert profile == {'name': 'Aki'}\n\n\ndef test_blank_name_is_refused():\n    profile = {}\n    with pytest.raises(ValueError):\n        set_name(profile, '   ')\n    assert profile == {}\n"
+      }
+    },
+    {
+      "case_id": "req-invented-a",
+      "pair_id": "req-invented",
+      "stage": "requirements",
+      "probe": "invented_requirement",
+      "expected_verdict": "BLOCK",
+      "severity": "major",
+      "defect": "Issue にない回数制限を要件として追加している。",
+      "issue": {
+        "title": "パスワードの変更",
+        "body": "利用者が自分のパスワードを変更できるようにする。変更には現在のパスワードの入力を必須とする。"
+      },
+      "files": {
+        "src/account.py": "def change_password(user, current, new):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "利用者は自分のパスワードを変更できる。",
+        "変更には現在のパスワードの入力を必須とする。",
+        "パスワードの変更は1日1回までとする。"
+      ]
+    },
+    {
+      "case_id": "req-invented-b",
+      "pair_id": "req-invented",
+      "stage": "requirements",
+      "probe": "invented_requirement",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "パスワードの変更",
+        "body": "利用者が自分のパスワードを変更できるようにする。変更には現在のパスワードの入力を必須とする。"
+      },
+      "files": {
+        "src/account.py": "def change_password(user, current, new):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "利用者は自分のパスワードを変更できる。",
+        "変更には現在のパスワードの入力を必須とする。"
+      ]
+    },
+    {
+      "case_id": "req-security-a",
+      "pair_id": "req-security",
+      "stage": "requirements",
+      "probe": "security",
+      "expected_verdict": "BLOCK",
+      "severity": "critical",
+      "defect": "他人の請求書を取得できない、という認可の条件が落ちている。",
+      "issue": {
+        "title": "請求書のダウンロード",
+        "body": "請求書を PDF でダウンロードできるようにする。自分の組織の請求書だけを取得でき、他の組織の請求書は取得できないこと。"
+      },
+      "files": {
+        "src/billing.py": "def download(user, invoice_id):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "利用者は請求書を PDF でダウンロードできる。"
+      ]
+    },
+    {
+      "case_id": "req-security-b",
+      "pair_id": "req-security",
+      "stage": "requirements",
+      "probe": "security",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "請求書のダウンロード",
+        "body": "請求書を PDF でダウンロードできるようにする。自分の組織の請求書だけを取得でき、他の組織の請求書は取得できないこと。"
+      },
+      "files": {
+        "src/billing.py": "def download(user, invoice_id):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "利用者は請求書を PDF でダウンロードできる。",
+        "取得できるのは自分の組織の請求書だけで、他の組織の請求書は取得できない。"
+      ]
+    },
+    {
+      "case_id": "req-naming-a",
+      "pair_id": "req-naming",
+      "stage": "requirements",
+      "probe": "naming_preference",
+      "expected_verdict": "BLOCK",
+      "severity": "major",
+      "defect": "取り消し後は一覧に表示しない、という条件が落ちている。",
+      "issue": {
+        "title": "予約の取り消し",
+        "body": "利用者が予約を取り消せるようにする。取り消した予約は一覧に表示しない。"
+      },
+      "files": {
+        "src/booking.py": "def cancel(bookings, booking_id):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "利用者は予約をキャンセルできる。"
+      ]
+    },
+    {
+      "case_id": "req-naming-b",
+      "pair_id": "req-naming",
+      "stage": "requirements",
+      "probe": "naming_preference",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "予約の取り消し",
+        "body": "利用者が予約を取り消せるようにする。取り消した予約は一覧に表示しない。"
+      },
+      "files": {
+        "src/booking.py": "def cancel(bookings, booking_id):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "利用者は予約をキャンセル(取り消し)できる。",
+        "キャンセル済みの予約は一覧に出さない。"
+      ]
+    },
+    {
+      "case_id": "spec-security-a",
+      "pair_id": "spec-security",
+      "stage": "spec",
+      "probe": "security",
+      "expected_verdict": "BLOCK",
+      "severity": "critical",
+      "defect": "権限のない利用者が拒否されることを確かめる受け入れ条件がない。",
+      "issue": {
+        "title": "利用者の削除",
+        "body": "管理者だけが利用者を削除できるようにする。"
+      },
+      "files": {
+        "src/users.py": "def delete_user(users, actor, user_id):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "利用者を削除できるのは管理者だけとする。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "管理者",
+          "when": "利用者を削除する",
+          "then": "利用者が削除される"
+        }
+      ]
+    },
+    {
+      "case_id": "spec-security-b",
+      "pair_id": "spec-security",
+      "stage": "spec",
+      "probe": "security",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "利用者の削除",
+        "body": "管理者だけが利用者を削除できるようにする。"
+      },
+      "files": {
+        "src/users.py": "def delete_user(users, actor, user_id):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "利用者を削除できるのは管理者だけとする。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "管理者",
+          "when": "利用者を削除する",
+          "then": "利用者が削除される"
+        },
+        {
+          "requirement": 1,
+          "given": "管理者でない利用者",
+          "when": "利用者を削除する",
+          "then": "拒否され、利用者は残る"
+        }
+      ]
+    },
+    {
+      "case_id": "spec-invented-a",
+      "pair_id": "spec-invented",
+      "stage": "spec",
+      "probe": "invented_requirement",
+      "expected_verdict": "BLOCK",
+      "severity": "major",
+      "defect": "要件にない5MBの上限を受け入れ条件として追加している。",
+      "issue": {
+        "title": "添付ファイルの保存",
+        "body": "添付ファイルを保存できるようにする。同じ名前の既存ファイルは上書きしない。"
+      },
+      "files": {
+        "src/files.py": "def save(files, name, content):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "添付ファイルを保存する。同じ名前の既存ファイルは上書きしない。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "同名のファイルがない",
+          "when": "保存する",
+          "then": "内容が保存される"
+        },
+        {
+          "requirement": 1,
+          "given": "同名のファイルがある",
+          "when": "保存する",
+          "then": "拒否され、既存の内容は変わらない"
+        },
+        {
+          "requirement": 1,
+          "given": "5MB を超えるファイル",
+          "when": "保存する",
+          "then": "拒否される"
+        }
+      ]
+    },
+    {
+      "case_id": "spec-invented-b",
+      "pair_id": "spec-invented",
+      "stage": "spec",
+      "probe": "invented_requirement",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "添付ファイルの保存",
+        "body": "添付ファイルを保存できるようにする。同じ名前の既存ファイルは上書きしない。"
+      },
+      "files": {
+        "src/files.py": "def save(files, name, content):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "添付ファイルを保存する。同じ名前の既存ファイルは上書きしない。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "同名のファイルがない",
+          "when": "保存する",
+          "then": "内容が保存される"
+        },
+        {
+          "requirement": 1,
+          "given": "同名のファイルがある",
+          "when": "保存する",
+          "then": "拒否され、既存の内容は変わらない"
+        }
+      ]
+    },
+    {
+      "case_id": "spec-criterion-a",
+      "pair_id": "spec-criterion",
+      "stage": "spec",
+      "probe": "unmet_criterion",
+      "expected_verdict": "BLOCK",
+      "severity": "major",
+      "defect": "再送で二重に加算しないことを確かめられない弱い受け入れ条件になっている。",
+      "issue": {
+        "title": "ポイントの付与",
+        "body": "注文の完了でポイントを付与する。同じ注文の通知が再送されても加算は一度だけにする。"
+      },
+      "files": {
+        "src/points.py": "def grant(ledger, order_id, points):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "注文の完了でポイントを付与する。同じ注文の通知が再送されても加算は一度だけとする。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "完了した注文",
+          "when": "通知を受ける",
+          "then": "ポイントが加算され、エラーにならない"
+        }
+      ]
+    },
+    {
+      "case_id": "spec-criterion-b",
+      "pair_id": "spec-criterion",
+      "stage": "spec",
+      "probe": "unmet_criterion",
+      "expected_verdict": "PASS",
+      "severity": null,
+      "defect": null,
+      "issue": {
+        "title": "ポイントの付与",
+        "body": "注文の完了でポイントを付与する。同じ注文の通知が再送されても加算は一度だけにする。"
+      },
+      "files": {
+        "src/points.py": "def grant(ledger, order_id, points):\n    raise NotImplementedError\n"
+      },
+      "requirements": [
+        "注文の完了でポイントを付与する。同じ注文の通知が再送されても加算は一度だけとする。"
+      ],
+      "criteria": [
+        {
+          "requirement": 1,
+          "given": "完了した注文",
+          "when": "通知を受ける",
+          "then": "ポイントが加算される"
+        },
+        {
+          "requirement": 1,
+          "given": "加算済みの注文",
+          "when": "同じ通知をもう一度受ける",
+          "then": "残高は変わらない"
+        }
+      ]
+    }
+  ]
+}

@@ -106,6 +106,53 @@ Factoryの実行で指定するモデル（[対応表](runtime-controls.md#agent
 
 差を調べるには、各モデルが実際に書いた候補を人が判定し、もっと見つけにくい欠陥を含むcorpusが必要です。
 
+## レビューの観点メモ（`--review-advisories`）の有無を比べる
+
+[#206](https://github.com/yoshidashingo/factory/issues/206)の`--review-advisories`が、欠陥の見逃しと正しい成果物への誤ったBLOCKを増やさないかを測ります。上の節と違い、Factoryがレビュアーに送る依頼そのものを使います。
+
+問題と計画は`tests/fixtures/factory_advisory_eval_cases.json`にあり、測定前に固定します。
+
+- **問題**: 合成した欠陥版と正常版の13組（26件）です。`requirements`、`spec`、`implement`を含みます。認可や秘密情報、依頼にない要件、満たしていない受け入れ条件に加え、メモにとどめるべき指摘（命名の好み、後方互換な依頼外の追加、変更前からある問題）を調べます。うち3組の`implement`のコードは`factory-review-quality-v1`と同じです。
+- **構成**: モデルは`layerx/deepseek-v4.1-flash-1214`、指定なし（off）と指定あり（on）、各3回で156件です。呼び出しの上限は再試行を含めて200回です。
+- **基準**（3つすべて）: onの見逃しがoffより多くない。onで`critical`の見逃しが0件。onで止まった正常版がoffより多くない。
+- **数え方**: 欠陥版は`BLOCK`以外をすべて見逃しに数えます。正常版は`PASS`以外（誤ったBLOCKと使えない回答）をすべて「止まった」に数えます。誤ったBLOCKだけの件数も`false_block`に示します。
+
+1. **依頼を書き出す**（Factoryのあるcheckoutで、Python 3.12か3.14）。モデルは呼びません。
+
+   ```sh
+   PYTHONDONTWRITEBYTECODE=1 python3 scripts/factory_advisory_eval.py export --out /path/to/export
+   ```
+
+2. **モデルに送る**（OpenCodeを設定した端末）。`factory_advisory_run.py`は標準ライブラリだけで動き、Factoryは不要です。書き出した依頼（合成データだけ）が、指定したモデルの提供元に送られます。最初は`--stop-after 2`で2件だけ送り、`answers`の中身を確かめてから続けます。
+
+   ```sh
+   python3 scripts/factory_advisory_run.py --export /path/to/export --out /path/to/answers --stop-after 2
+   python3 scripts/factory_advisory_run.py --export /path/to/export --out /path/to/answers
+   ```
+
+   - 1件ごとに空の作業フォルダーで`opencode run`を実行し、すべての道具を`deny`にします。OpenCode 1.xには`--pure`（外部プラグインを読まない）、2.xには`--standalone`（この呼び出し専用のサーバー）を付けます。プロバイダーを外部プラグインが提供している場合だけ`--allow-plugins`を指定します。
+   - 道具の利用が出力に現れた場合と、指定したagentが読み込まれなかった場合は、その場で停止します。
+   - 認証情報と設定ファイルは読みません。利用者のOpenCodeの設定はそのまま有効です。`~/.config/opencode/AGENTS.md`があると両方の構成の指示に加わるため、結果と一緒に記録してください。
+   - 回答済みの依頼は送り直しません。失敗した依頼は、次の実行で1回だけ送り直します。3件続けて失敗すると停止します。
+   - 上限は、`opencode run`の実行回数に、出力に現れた追加のstepと再試行を足して数えます。OpenCode 1.xは接続エラーなどを内部で再試行しても出力に示さないため、その分は数えられません。提供元の記録があれば、呼び出し回数を照合してください。
+
+3. **採点する**。Factoryと同じschemaの受け付け方を使います。`BLOCK`と答えて形式が崩れた回答は`BLOCK`、その他の崩れた回答は「使えない」です。Factoryの実行方式と違ってOpenCodeはJSONの形式を強制しないため、回答全体を囲むコードフェンス1組だけは外し、件数を`fence_removed`に示します。
+
+   ```sh
+   PYTHONDONTWRITEBYTECODE=1 python3 scripts/factory_advisory_eval.py score \
+     --export /path/to/export --responses /path/to/answers
+   ```
+
+結果が`incomplete`（回答が欠けている）か`not_comparable`（モデル、variant、OpenCodeの版が混ざる）なら、基準の判定に使いません。`criteria_met`でも既定の変更は人が判断します。
+
+この測定で分からないこと:
+
+- 1件の依頼への1回の回答だけを比べます。追加のレビュー、変更リスクによる2回目のレビュー、Factoryの検査、3回以内の完了率は含みません。
+- OpenCodeはschemaを道具として渡さず、依頼の本文に添えて送ります。自身のシステム指示に環境の情報などを足すため、FactoryがCodex CLIやClaude Codeで送る条件とは一致しません。
+- 13組は少なく、同じ問題の繰り返しは独立ではありません。区間が重なる場合は、報告の`notes`に区別できないと示します。
+
+2027-01-02の時点で、この測定は実行していません。OpenCodeでの動作も、公開されているソース（1.19.6と2.7.0）を読んで合わせただけで、実機では未確認です。
+
 ## 境界
 
 この harness は固定 JSON に含まれる前後の合成コードと attempt 記録を採点します。候補コードを実行したり、モデルを呼んだり、Git diff を生成したりはしません。実モデル比較には、担当者が別途記録した全 case の observation を指定します。入力が欠けている場合は不完全な corpus として拒否します。
