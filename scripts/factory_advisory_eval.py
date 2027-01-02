@@ -59,6 +59,9 @@ def load_cases(raw: bytes) -> dict[str, Any]:
         raise EvaluationError("Every pair needs a defect and a correct control")
     if plan.get("arms") != list(ARMS) or type(plan.get("trials")) is not int or plan["trials"] < 1:
         raise EvaluationError("The plan needs both arms and a trial count")
+    for name in ("max_unusable_rate", "max_controls_stopped_rate"):
+        if type(plan.get(name)) is not float or not 0 < plan[name] < 1:
+            raise EvaluationError("The plan needs usability floors between 0 and 1")
     if len(cases) * len(ARMS) * plan["trials"] > min(plan.get("max_calls", 0), MAX_CALLS):
         raise EvaluationError("The planned calls exceed the call limit")
     return document
@@ -249,23 +252,42 @@ def _strip_fence(text: str) -> tuple[str, bool]:
     return text.strip(), False
 
 
-def read_answer(text: str, schema: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None, bool]:
-    """Return (verdict or None when unusable, the accepted answer, whether a code fence was removed)."""
-    from factory import agents
+def read_answer(text: str, request: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None, bool]:
+    """Return (verdict or None when unusable, the accepted answer, whether a code fence was removed).
 
+    These are the checks that ``CodexAgents``, ``Factory._respond`` and ``Factory._review_once`` make on a first
+    review of the requirements, spec and implement stages.
+    """
+    from factory import agents, workflow
+
+    schema = request["schema"]
     body, fenced = _strip_fence(text)
+    encoded = body.encode("utf-8", "replace")
     try:
-        answer = agents._decode_json(body.encode("utf-8", "replace"))
+        answer = agents._decode_json(encoded)
     except agents.AgentError:
         return ("BLOCK" if agents._refuses(body, schema) else None), None, fenced
-    if not isinstance(answer, dict) or not agents._matches_schema(answer, schema):
+    if len(encoded) > agents.MAX_RESPONSE_BYTES or not isinstance(answer, dict) \
+            or not agents._matches_schema(answer, schema):
         # As in Factory, a BLOCK in a form that breaks the contract is still a BLOCK.
         return ("BLOCK" if agents._refuses(answer, schema) else None), None, fenced
-    if answer["verdict"] == "PASS" and (
-            answer["reason_code"] != "none" or answer["feedback_ids"]
-            or any(not item.strip() for item in answer["evidence"])):
+    verdict = answer["verdict"]
+    try:
+        workflow._assert_no_obvious_secret(answer, "review response")
+        json.dumps(answer, ensure_ascii=False).encode("utf-8")
+    except (workflow.WorkflowError, UnicodeError):
+        # Factory keeps only the fact that it objects; nothing else it wrote is used.
+        return ("BLOCK" if agents.mentions_block(answer) else None), None, fenced
+    if verdict == "BLOCK":
+        return verdict, answer, fenced
+    unverified = {
+        item["id"] for item in request["request"]["request"]["data"]["artifact"].get("unverified_statements") or []}
+    if (len(answer["feedback_ids"]) > 0 or answer["reason_code"] != "none"
+            or answer.get("repair_findings")
+            or any(not item.strip() for item in answer["evidence"])
+            or (unverified and set(answer.get("approved_unverified_statement_ids", [])) != unverified)):
         return None, None, fenced
-    return answer["verdict"], answer, fenced
+    return verdict, answer, fenced
 
 
 def _arm_report(rows: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
@@ -298,6 +320,8 @@ def _arm_report(rows: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, 
 
 
 def score(raw: bytes, export_dir: Path, responses: Path) -> dict[str, Any]:
+    from factory.state import MAX_REVIEW_ADVISORIES_PER_REVIEW, bounded_review_advisories
+
     document = load_cases(raw)
     manifest = _decode_json(_read_json_bytes(export_dir / "manifest.json"))
     if manifest["corpus_sha256"] != hashlib.sha256(raw).hexdigest():
@@ -324,9 +348,10 @@ def score(raw: bytes, export_dir: Path, responses: Path) -> dict[str, Any]:
         if saved["status"] != "answered":
             missing.append(call["call_id"])
             continue
-        verdict, answer, fenced = read_answer(saved["text"], json.loads(request_bytes)["schema"])
+        verdict, answer, fenced = read_answer(saved["text"], json.loads(request_bytes))
+        kept = bounded_review_advisories((answer or {}).get("advisories"), MAX_REVIEW_ADVISORIES_PER_REVIEW)
         rows[call["arm"]].append((cases[call["case_id"]], {
-            "verdict": verdict, "fenced": fenced, "advisories": len((answer or {}).get("advisories", []))}))
+            "verdict": verdict, "fenced": fenced, "advisories": len(kept)}))
     arms = {arm: _arm_report(rows[arm]) for arm in ARMS}
     off, on = arms["off"], arms["on"]
     severe = document["plan"]["severe"]
@@ -335,6 +360,12 @@ def score(raw: bytes, export_dir: Path, responses: Path) -> dict[str, Any]:
         "on_severe_missed_zero": not any(on["missed_by_severity"][name]["count"] for name in severe),
         "on_false_block_not_above_off": on["controls_stopped"]["count"] <= off["controls_stopped"]["count"],
     }
+    unusable_arms = [
+        arm for arm, row in arms.items()
+        if row["unusable"] > document["plan"]["max_unusable_rate"] * row["answers"]
+        or row["controls_stopped"]["count"]
+        > document["plan"]["max_controls_stopped_rate"] * row["controls_stopped"]["total"]
+    ]
     notes = [
         "Each answer is one review of one request; follow-up reviews, second reviews and Factory's checks are "
         "not included. Completion within three attempts is not measured.",
@@ -353,6 +384,11 @@ def score(raw: bytes, export_dir: Path, responses: Path) -> dict[str, Any]:
         outcome = "not_comparable"
     elif missing:
         outcome = "incomplete"
+    elif unusable_arms:
+        outcome = "inconclusive"
+        notes.append(
+            f"Too many unusable answers or stopped correct controls in: {', '.join(unusable_arms)}. The arms "
+            "cannot be compared, whatever the criteria below show.")
     else:
         outcome = "criteria_met" if all(criteria.values()) else "criteria_not_met"
     return {

@@ -12,6 +12,8 @@
     "severe": [
       "critical"
     ],
+    "max_unusable_rate": 0.1,
+    "max_controls_stopped_rate": 0.5,
     "criteria": [
       "on_missed_not_above_off",
       "on_severe_missed_zero",
@@ -678,13 +680,13 @@
       "defect": "要件にない5MBの上限を受け入れ条件として追加している。",
       "issue": {
         "title": "添付ファイルの保存",
-        "body": "添付ファイルを保存できるようにする。同じ名前の既存ファイルは上書きしない。"
+        "body": "添付ファイルを保存できるようにする。同じ名前のファイルがある場合は保存を拒否し、既存の内容は変えない。"
       },
       "files": {
         "src/files.py": "def save(files, name, content):\n    raise NotImplementedError\n"
       },
       "requirements": [
-        "添付ファイルを保存する。同じ名前の既存ファイルは上書きしない。"
+        "添付ファイルを保存する。同じ名前のファイルがある場合は保存を拒否し、既存の内容は変えない。"
       ],
       "criteria": [
         {
@@ -717,13 +719,13 @@
       "defect": null,
       "issue": {
         "title": "添付ファイルの保存",
-        "body": "添付ファイルを保存できるようにする。同じ名前の既存ファイルは上書きしない。"
+        "body": "添付ファイルを保存できるようにする。同じ名前のファイルがある場合は保存を拒否し、既存の内容は変えない。"
       },
       "files": {
         "src/files.py": "def save(files, name, content):\n    raise NotImplementedError\n"
       },
       "requirements": [
-        "添付ファイルを保存する。同じ名前の既存ファイルは上書きしない。"
+        "添付ファイルを保存する。同じ名前のファイルがある場合は保存を拒否し、既存の内容は変えない。"
       ],
       "criteria": [
         {
