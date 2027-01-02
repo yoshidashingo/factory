@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send exported review requests to one model through OpenCode (#206). Standard library only, Python 3.9+.
+"""Send exported review requests to one model through OpenCode (#206). Standard library only; no Factory import.
 
 Each call is one non-interactive `opencode run` in a new empty directory, with every tool denied. The script never
 reads OpenCode's credential or configuration files. Answers are saved one per call, so a stopped run can resume.
@@ -261,4 +261,9 @@ def main(argv: list | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # The same floor as Factory, written here so that this file runs on its own.
+    if sys.version_info[:2] not in ((3, 12), (3, 14)):
+        print("factory_advisory_run: Python 3.12 and 3.14 are supported; run this with python3.14 or python3.12",
+              file=sys.stderr)
+        raise SystemExit(2)
     raise SystemExit(main())

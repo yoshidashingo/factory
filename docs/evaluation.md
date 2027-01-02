@@ -123,11 +123,11 @@ Factoryの実行で指定するモデル（[対応表](runtime-controls.md#agent
    PYTHONDONTWRITEBYTECODE=1 python3 scripts/factory_advisory_eval.py export --out /path/to/export
    ```
 
-2. **モデルに送る**（OpenCodeを設定した端末）。`factory_advisory_run.py`は標準ライブラリだけで動き、Factoryは不要です。書き出した依頼（合成データだけ）が、指定したモデルの提供元に送られます。最初は`--stop-after 2`で2件だけ送り、`answers`の中身を確かめてから続けます。
+2. **モデルに送る**（OpenCodeを設定した端末）。`factory_advisory_run.py`は標準ライブラリだけで動き、Factoryのimportは不要です（Python 3.12か3.14）。書き出した依頼（合成データだけ）が、指定したモデルの提供元に送られます。最初は`--stop-after 2`で2件だけ送り、`answers`の中身を確かめてから続けます。
 
    ```sh
-   python3 scripts/factory_advisory_run.py --export /path/to/export --out /path/to/answers --stop-after 2
-   python3 scripts/factory_advisory_run.py --export /path/to/export --out /path/to/answers
+   python3.12 scripts/factory_advisory_run.py --export /path/to/export --out /path/to/answers --stop-after 2
+   python3.12 scripts/factory_advisory_run.py --export /path/to/export --out /path/to/answers
    ```
 
    - 1件ごとに空の作業フォルダーで`opencode run`を実行し、すべての道具を`deny`にします。OpenCode 1.xには`--pure`（外部プラグインを読まない）、2.xには`--standalone`（この呼び出し専用のサーバー）を付けます。プロバイダーを外部プラグインが提供している場合だけ`--allow-plugins`を指定します。
