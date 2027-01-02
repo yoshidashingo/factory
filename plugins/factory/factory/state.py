@@ -1033,7 +1033,7 @@ def bounded_review_advisories(value: Any, limit: int) -> list[dict[str, str]]:
         # Both the whole and the cut text: a cut can make a value look like a credential.
         if any(sources._contains_obvious_secret(value) for value in (text, reason, *entry.values())):
             continue
-        if entry["text"] and entry not in items:
+        if entry["text"] and entry["reason"] and entry not in items:
             items.append(entry)
     return items
 

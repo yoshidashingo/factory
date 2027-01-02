@@ -923,6 +923,24 @@ class ReviewAdvisoryTests(unittest.TestCase):
         self.assertEqual([item["text"] for item in once], ["x", "y" * 499, "kept", "a" * 500])
         self.assertEqual(once[2]["reason"], "why")
 
+    @stops_at_a_block
+    def test_an_advisory_without_text_or_reason_is_dropped_and_the_verdict_stays(self):
+        block = {**_block(["REQ-001"], "requirement_mismatch"), "evidence": ["REQ-001 is unmet."]}
+        for review, status in ((_PASS, "passed"), (block, "blocked")):
+            with self.subTest(status):
+                factory, run_id = self.fresh(
+                    [_with(review, _note("no reason", ""), _note("blank reason", " \n "), _note("", "no text"),
+                           _note("kept"))])
+                try:
+                    factory.run_stage(run_id, "implement")
+                except StateError:
+                    pass
+                self.assertEqual(self.advisories(factory, run_id), [(1, status, ["kept"])])
+
+    def fresh(self, reviews):
+        self.setUp()
+        return self.start(reviews)
+
     def test_the_cut_text_is_screened_too(self):
         cut = "c" * state_module.MAX_ADVISORY_TEXT_CHARS
         with patch.object(state_module.sources, "_contains_obvious_secret", lambda value, *_: value == cut):
