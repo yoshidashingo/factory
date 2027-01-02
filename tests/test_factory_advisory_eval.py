@@ -79,8 +79,24 @@ FAKE = textwrap.dedent('''\
     if mode == "fail":
         event("error", error={{"name": "APIError", "data": {{"message": "unavailable", "responseHeaders": "SECRET"}}}})
         raise SystemExit(1)
-    if mode == "tool":
-        event("tool_use", part={{}})
+    if mode in ("tool", "tool-hang", "fallback-hang"):
+        import time
+        if mode == "fallback-hang":
+            print("! agent not found. Falling back to default agent", file=sys.stderr, flush=True)
+        else:
+            event("tool_use", part={{}})
+        if mode != "tool":
+            time.sleep(120)
+    if mode == "leak":
+        print("Authorization: Bearer hunter2hunter2\\nupstream said sk-live-abcdef123456 and plain-env-value",
+              file=sys.stderr)
+        event("error", error={{"data": {{"message": "bad key " + "a1B2" * 10}}}})
+        raise SystemExit(1)
+    if mode == "leaky-retry":
+        if old:
+            request()
+        else:
+            event("retry", error="sk-live-abcdef123456")
     if mode == "retry":
         import time
         for _ in range(3):
@@ -262,6 +278,53 @@ class AdvisoryEvaluationTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("tool_use", errors)
         self.assertEqual(list((self.root / "tool").glob("*.json")), [])
+
+    def test_runner_kills_a_run_as_soon_as_it_shows_a_tool_or_the_default_agent(self):
+        for mode, reason in (("tool-hang", "tool_use"), ("fallback-hang", "agent_not_loaded")):
+            with self.subTest(mode=mode):
+                started = time.monotonic()
+                code, _, errors = self.run_calls(self.fake(mode=mode), out=mode)
+                self.assertEqual(code, 2)
+                self.assertIn(reason, errors)
+                self.assertLess(time.monotonic() - started, 30)  # the fake would sleep for 120 seconds
+
+    def test_runner_saves_and_shows_no_credential(self):
+        os.environ["LAYERX_API_KEY"] = "plain-env-value"
+        secrets = ("hunter2", "sk-live-abcdef", "plain-env-value", "a1B2a1B2")
+        code, output, errors = self.run_calls(self.fake(mode="leak"), out="leak")
+        self.assertEqual(code, 2)
+        saved = "".join(path.read_text() for path in (self.root / "leak").iterdir())
+        self.assertIn("withheld", saved)
+        for secret in secrets:
+            self.assertNotIn(secret, saved + output + errors)
+        for version in ("1.19.6", "opencode v2.7.0"):
+            out = version[-5:]
+            self.assertEqual(self.run_calls(self.fake(version, "leaky-retry"), "--stop-after", "1", out=out)[0], 0)
+            [record] = (self.root / out).glob("*.json")
+            self.assertNotIn("sk-live", record.read_text())
+
+    def test_a_half_written_answer_does_not_count_as_one(self):
+        with patch.object(runner.os, "replace", side_effect=OSError("disk full")):
+            self.assertEqual(self.run_calls(self.fake(), "--stop-after", "1")[0], 2)
+        self.assertEqual(list((self.root / "answers").glob("*.json")), [])
+        code, output, _ = self.run_calls(self.fake(), "--stop-after", "1")
+        self.assertEqual((code, json.loads(output)["answered"]), (0, 1))
+        self.assertEqual(list((self.root / "answers").glob("*.tmp")), [])
+
+    def test_export_refuses_paths_into_git_before_writing_anything(self):
+        case = self.document["cases"][0]
+        for path in (".git/config", ".GIT/config", "a/.Git/hooks/pre-commit", "git~1/config", ".g\u200cit/config",
+                     ".gitattributes", "../x"):
+            for field in ("files", "edits"):
+                with self.subTest(path=path, field=field):
+                    changed = [{**case, field: {path: "[core]\n"}}, *self.document["cases"][1:]]
+                    out = self.root / "export"
+                    with self.assertRaises(evaluation.EvaluationError):
+                        evaluation.export(json.dumps({**self.document, "cases": changed}).encode(), out)
+                    self.assertFalse(out.exists())
+        changed = [{**case, "case_id": "../escape"}, *self.document["cases"][1:]]
+        with self.assertRaises(evaluation.EvaluationError):
+            evaluation.load_cases(json.dumps({**self.document, "cases": changed}).encode())
 
     @unittest.skipUnless(os.name == "posix", "needs process signals")
     def test_a_signal_stops_the_running_opencode(self):

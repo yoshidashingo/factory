@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,16 @@ ARMS = ("off", "on")
 STAGES = ("requirements", "spec", "implement")
 SEVERITIES = ("critical", "major", "minor")
 MAX_CALLS = 200
+# Plain ASCII names that do not start with a dot: no `.git`, its 8.3 or Unicode aliases, or `..`.
+_COMPONENT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_CASE_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+
+
+def _corpus_path(value: Any) -> None:
+    """A case's files are written into a repository that Git then reads, so none may reach Git's own files."""
+    parts = _safe_repo_path(value).split("/")
+    if not all(_COMPONENT_RE.fullmatch(part) for part in parts):
+        raise EvaluationError("A corpus path must be plain names that do not start with a dot")
 
 
 def load_cases(raw: bytes) -> dict[str, Any]:
@@ -47,13 +58,15 @@ def load_cases(raw: bytes) -> dict[str, Any]:
         if case["case_id"] in seen or case["stage"] not in STAGES:
             raise EvaluationError("Repeated case or unknown stage")
         seen.add(case["case_id"])
+        if not _CASE_RE.fullmatch(case["case_id"]):  # part of the request file names
+            raise EvaluationError("Case IDs must be lowercase identifiers")
         if case["expected_verdict"] == "BLOCK":
             if case["severity"] not in SEVERITIES or not case["defect"]:
                 raise EvaluationError("A defect needs a fixed severity and description")
         elif case["expected_verdict"] != "PASS" or case["severity"] or case["defect"]:
             raise EvaluationError("A control expects PASS and has no defect")
         for path in (*case["files"], *case.get("edits", {})):
-            _safe_repo_path(path)
+            _corpus_path(path)
         pairs.setdefault(case["pair_id"], set()).add(case["expected_verdict"])
     if any(verdicts != {"PASS", "BLOCK"} for verdicts in pairs.values()):
         raise EvaluationError("Every pair needs a defect and a correct control")

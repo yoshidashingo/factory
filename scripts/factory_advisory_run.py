@@ -44,6 +44,41 @@ class Stop(Exception):
     """A condition under which no further call may be made."""
 
 
+_CREDENTIAL_WORDS = re.compile(
+    r"(?i)authorization|bearer|cookie|api[-_ ]?key|token|secret|passw(or)?d|credential|://[^/\s]*@")
+_CREDENTIAL_SHAPES = re.compile(
+    r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{6,}|\bgh[pousr]_[A-Za-z0-9]{10,}|\bgithub_pat_\w+|\bAKIA[0-9A-Z]{12,}"
+    r"|\bxox[a-z]-[A-Za-z0-9-]+|\bAIza[\w-]{20,}|\beyJ[\w-]+\.[\w-]+\.[\w-]*"
+    r"|(?=[A-Za-z_+=-]*[0-9])(?=[0-9_+=-]*[A-Za-z])[A-Za-z0-9_+=-]{24,}")
+
+
+def redact(text: str) -> str:
+    """Remove what may be a credential from text that OpenCode or a provider wrote, before it is saved or shown.
+
+    This errs on the side of removing: a whole line that speaks of a credential goes, as does any long opaque word
+    and the value of any environment variable whose name says it is secret.
+    """
+    if "PRIVATE KEY" in text:
+        return "[withheld: private key]"
+    for name, value in os.environ.items():
+        if len(value) >= 6 and re.search(r"(?i)key|token|secret|passw|credential|auth", name):
+            text = text.replace(value, "[redacted]")
+    return "\n".join(
+        "[withheld: a line about credentials]" if _CREDENTIAL_WORDS.search(line)
+        else _CREDENTIAL_SHAPES.sub("[redacted]", line)
+        for line in text.split("\n"))
+
+
+def save_record(path: Path, record: dict) -> None:
+    """Replace the file in one step, so that a stopped run never leaves half an answer that counts as one."""
+    temporary = path.with_name(path.name + ".tmp")
+    with open(temporary, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False, indent=1) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
 def opencode_version(executable: str) -> str:
     try:
         done = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=60,
@@ -184,6 +219,15 @@ def preflight(executable: str, version: str, allow_plugins: bool, timeout: float
                    f"{str(exc)[:100]}); no model was asked")
 
 
+def violation(found: list, errors: str) -> "str | None":
+    """Return why the run shows that the tools may be on, if it does."""
+    if any(event["type"] == "tool_use" for event in found):
+        return "tool_use"
+    if "alling back to default agent" in errors:
+        return "agent_not_loaded"
+    return None
+
+
 def invoke(argv: list, version: str, request: bytes, timeout: float, allowance: int) -> dict:
     """Run one call. It is stopped when it has shown ``allowance`` model requests and is still running."""
     status = None
@@ -191,9 +235,13 @@ def invoke(argv: list, version: str, request: bytes, timeout: float, allowance: 
         started = time.monotonic()
         while process.poll() is None:
             time.sleep(0.2)
-            if time.monotonic() - started > timeout:
+            found, errors = events(read("out")), read("err")
+            status = violation(found, errors)  # stopped now, not when OpenCode chooses to end
+            if status:
+                pass
+            elif time.monotonic() - started > timeout:
                 status = "timeout"
-            elif provider_calls(version, events(read("out")), read("err")) >= allowance:
+            elif provider_calls(version, found, errors) >= allowance:
                 time.sleep(0.2)
                 if process.poll() is None:
                     status = "limit"
@@ -208,26 +256,29 @@ def invoke(argv: list, version: str, request: bytes, timeout: float, allowance: 
         and isinstance(event["part"].get("text"), str))
     failure = [event.get("error") for event in found if event["type"] == "error"]
     observed = provider_calls(version, found, errors)
-    if any(event["type"] == "tool_use" for event in found):
-        status = "tool_use"
-    elif "alling back to default agent" in errors:
-        status = "agent_not_loaded"
+    if violation(found, errors):
+        status = violation(found, errors)
     elif status is None:
         status = "error" if process.returncode or failure or not text.strip() else "answered"
     if status == "answered" and not observed:
         status = "uncounted"
-    result = {"status": status, "text": text, "calls_counted": max(1, observed),
+    result = {"status": status, "text": text if status == "answered" else redact(text),
+              "calls_counted": max(1, observed),
               "duration_ms": int((time.monotonic() - started) * 1000)}
     if status == "answered":
-        result["stdout"] = raw
+        # Only these: a retry event carries the provider's error text.
+        result["stdout"] = "".join(
+            json.dumps(event if event["type"] != "retry" else {"type": "retry"}, ensure_ascii=False) + "\n"
+            for event in found if event["type"] in ("step_start", "text", "step_finish", "retry"))
     else:
         # Only short messages: an error object and the 1.x log can carry request details.
         messages = []
         for value in failure:
             data = value.get("data", value) if isinstance(value, dict) else {}
-            messages.append(str(data.get("message", value.get("name") if isinstance(value, dict) else value))[:300])
+            message = data.get("message", value.get("name")) if isinstance(value, dict) else value
+            messages.append(redact(str(message))[:300])  # screened whole, then cut
         plain = "\n".join(line for line in errors.splitlines() if not line.startswith("timestamp="))
-        result["error"] = {"exit_code": process.returncode, "messages": messages, "stderr_tail": plain[-1000:]}
+        result["error"] = {"exit_code": process.returncode, "messages": messages, "stderr_tail": redact(plain)[-1000:]}
     return result
 
 
@@ -316,11 +367,10 @@ def run_locked(args: argparse.Namespace, manifest: dict, limit: int, ledger: Pat
                   "variant": args.variant, "opencode_version": version, **result}
         if result["status"] == "answered":
             failures = 0
-            target.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+            save_record(target, record)
         else:
             failures += 1
-            (args.out / (call["call_id"] + ".failed")).write_text(
-                json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+            save_record(args.out / (call["call_id"] + ".failed"), record)
         print(f"{used_calls(ledger)[0]}/{limit} {call['call_id']}: {result['status']}", file=sys.stderr)
         if result["status"] in ("tool_use", "agent_not_loaded"):
             raise Stop(f"Stopped: {result['status']}. The tools are not confirmed to be off; do not score this run")
@@ -361,7 +411,7 @@ def main(argv: list | None = None) -> int:
     try:
         print(json.dumps(run(args), indent=2))
     except (Stop, OSError, KeyError, ValueError) as exc:
-        print(f"factory_advisory_run: {exc}", file=sys.stderr)
+        print(f"factory_advisory_run: {redact(str(exc))}", file=sys.stderr)
         return 2
     return 0
 
